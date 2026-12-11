@@ -198,9 +198,15 @@ class SchulmanagerClient:
         if isinstance(results, list) and len(results) > 0:
             result = results[0]
             if isinstance(result, dict):
-                if result.get("status") == "error":
+                status = result.get("status")
+                if status == "error":
                     raise SchulmanagerAPIError(
                         result.get("message", "Unknown API error")
+                    )
+                if isinstance(status, int) and status != 200:
+                    raise SchulmanagerAPIError(
+                        f"{module}/{endpoint} returned HTTP {status} "
+                        f"(request id {result.get('id', '?')})"
                     )
                 # Return the data payload directly
                 return result.get("data", result)
@@ -246,3 +252,17 @@ class SchulmanagerClient:
 
     async def get_letters(self) -> dict[str, Any]:
         return await self.single_call("letters", "get-letters")
+
+    async def get_letter(
+        self, letter_id: int, language: str | None = None
+    ) -> dict[str, Any]:
+        """Fetch one letter with its full text, attachments and questions.
+
+        Uses the same endpoint as the web app's parent view. It does not mark
+        the letter as read: the web app does that with a separate "confirm"
+        call, which this client never sends.
+        """
+        params: dict[str, Any] = {"letterId": letter_id}
+        if language:
+            params["language"] = language
+        return await self.single_call("letters", "get-letter-for-reading", params)

@@ -7,8 +7,10 @@ and parent letters via the Schulmanager Online platform.
 
 import json
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import date, datetime, timedelta
+from html.parser import HTMLParser
 from typing import Any, Optional
 
 from mcp.server.fastmcp import FastMCP, Context
@@ -103,6 +105,84 @@ class ExamsInput(BaseModel):
         default=None,
         description="End date (YYYY-MM-DD). Defaults to start + 30 days.",
     )
+
+
+class LetterInput(BaseModel):
+    """Input for fetching a single parent letter."""
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    letter_id: int = Field(
+        description="Letter ID, as returned by schulmanager_get_letters.",
+    )
+    language: Optional[str] = Field(
+        default=None,
+        description=(
+            "Optional two-letter language code (e.g. 'en') to get "
+            "Schulmanager's machine translation. Omit for the original German."
+        ),
+    )
+    include_html: bool = Field(
+        default=False,
+        description="Also return the original HTML of the letter body.",
+    )
+
+
+class _HTMLToText(HTMLParser):
+    """Minimal HTML → plain-text converter for letter bodies."""
+
+    _BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.parts: list[str] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "li":
+            self.parts.append("\n- ")
+        elif tag in self._BLOCK:
+            self.parts.append("\n")
+        elif tag == "td":
+            self.parts.append("\t")
+
+    def handle_endtag(self, tag):
+        if tag in self._BLOCK and tag != "li":
+            self.parts.append("\n")
+
+    def handle_data(self, data):
+        self.parts.append(data)
+
+
+def _html_to_text(html: str) -> str:
+    parser = _HTMLToText()
+    parser.feed(html or "")
+    parser.close()
+    text = "".join(parser.parts).replace("\xa0", " ")
+    lines = [line.strip() for line in text.splitlines()]
+    # Collapse runs of blank lines into a single paragraph break
+    text = "\n".join(lines)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def _describe_attachment(attachment: dict) -> dict:
+    """Name, type and size of a letter attachment.
+
+    Schulmanager encodes the file as a JSON array string:
+    [fileId, module, hash, key, contentType, size, filename]. The hash and
+    key are download credentials and are left out.
+    """
+    info: dict[str, Any] = {"id": attachment.get("id")}
+    raw = attachment.get("file")
+    try:
+        parts = json.loads(raw) if isinstance(raw, str) else raw
+        if isinstance(parts, list) and len(parts) >= 7:
+            info.update(
+                filename=parts[6], contentType=parts[4], sizeBytes=parts[5]
+            )
+    except (ValueError, TypeError):
+        pass
+    if "inline" in attachment:
+        info["inline"] = attachment["inline"]
+    return info
 
 
 # ── Tools ───────────────────────────────────────────────────────
@@ -278,10 +358,11 @@ async def get_grades(params: StudentInput, ctx: Context) -> str:
     },
 )
 async def get_letters(ctx: Context) -> str:
-    """Fetch parent letters and school notifications.
+    """List parent letters and school notifications.
 
-    Returns all letters/messages from the school including title,
-    date, content, and whether confirmation is required.
+    Returns id, title, sent date and per-child read status for every letter.
+    The list does not contain the letter text: use schulmanager_get_letter
+    with a letter id to read one.
 
     Returns:
         str: JSON with parent letter data.
@@ -293,6 +374,60 @@ async def get_letters(ctx: Context) -> str:
         return _format_json(data)
     except Exception as e:
         return f"Error fetching letters: {e}"
+
+
+@mcp.tool(
+    name="schulmanager_get_letter",
+    annotations={
+        "title": "Read Parent Letter",
+        "readOnlyHint": True,
+        "destructiveHint": False,
+        "idempotentHint": True,
+        "openWorldHint": True,
+    },
+)
+async def get_letter(params: LetterInput, ctx: Context) -> str:
+    """Fetch the full text of one parent letter.
+
+    Returns the title, the body as plain text, attachments (file names),
+    questions/forms the school asks parents to answer, the answer deadline,
+    and the children the letter was sent for. Reading a letter this way does
+    not mark it as read or confirm it in Schulmanager.
+
+    Args:
+        params: letter_id (from schulmanager_get_letters), optional language
+            for a machine translation, and include_html for the raw body.
+
+    Returns:
+        str: JSON with the letter.
+    """
+    client = _get_client(ctx)
+
+    try:
+        data = await client.get_letter(params.letter_id, params.language)
+    except Exception as e:
+        return f"Error fetching letter {params.letter_id}: {e}"
+
+    html = data.get("text") or ""
+    letter = {
+        "id": data.get("id"),
+        "title": data.get("title"),
+        "text": _html_to_text(html),
+        "answerDeadline": data.get("answerDeadline"),
+        "attachments": [
+            _describe_attachment(a) for a in data.get("attachments") or []
+        ],
+        "questions": data.get("questions") or [],
+        "students": [
+            st.get("student") for st in data.get("studentStatuses") or []
+        ],
+        "link": f"{LETTER_BASE_URL}/{data.get('id')}",
+    }
+    if params.language:
+        letter["language"] = params.language
+    if params.include_html:
+        letter["html"] = html
+    return _format_json(letter)
 
 
 @mcp.tool(

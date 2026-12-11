@@ -14,7 +14,8 @@ Ein lokaler [MCP](https://modelcontextprotocol.io/)-Server (Model Context Protoc
 | `schulmanager_get_homework` | Aktuelle Hausaufgaben |
 | `schulmanager_get_exams` | Anstehende Pruefungen und Klassenarbeiten |
 | `schulmanager_get_grades` | Noten pro Fach (sofern von der Schule freigeschaltet) |
-| `schulmanager_get_letters` | Elternbriefe und Benachrichtigungen |
+| `schulmanager_get_letters` | Elternbriefe und Benachrichtigungen (Liste, ohne Text) |
+| `schulmanager_get_letter` | Volltext eines Elternbriefs inkl. Anhaenge und Rueckfragen (markiert den Brief nicht als gelesen) |
 | `schulmanager_get_institution` | Schulinformationen |
 | `schulmanager_raw_call` | Beliebiger API-Aufruf fuer nicht abgedeckte Endpunkte |
 
@@ -158,6 +159,7 @@ Alle Datenabfragen laufen ueber den zentralen `/api/calls`-Endpunkt als Batch-Re
 | `exams` | `get-exams` | Klassenarbeiten & Tests |
 | `grades` | `get-grades` | Noten |
 | `letters` | `get-letters` | Elternbriefe |
+| `letters` | `get-letter-for-reading` | Einzelner Elternbrief mit Text (`{"letterId": 123}`) |
 | `main` | `get-institution` | Schulinformationen |
 
 Ueber das `schulmanager_raw_call`-Tool koennen beliebige weitere Endpunkte angesprochen werden.
