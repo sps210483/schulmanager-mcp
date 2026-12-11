@@ -1,10 +1,9 @@
 """Schulmanager Online API client.
 
-Handles authentication (PBKDF2-SHA512 + JWT) and all API communication
+Handles authentication (email/password login + JWT) and all API communication
 with the Schulmanager Online platform.
 """
 
-import hashlib
 import json
 import re
 import time
@@ -13,13 +12,8 @@ from typing import Any
 import httpx
 
 API_BASE_URL = "https://login.schulmanager-online.de"
-SALT_URL = f"{API_BASE_URL}/api/get-salt"
 LOGIN_URL = f"{API_BASE_URL}/api/login"
 CALLS_URL = f"{API_BASE_URL}/api/calls"
-
-# PBKDF2 parameters matching Schulmanager's JS implementation
-PBKDF2_ITERATIONS = 99999
-PBKDF2_DK_LEN = 512  # 512 bytes = 4096 bits = 1024 hex chars
 
 
 class SchulmanagerAPIError(Exception):
@@ -74,53 +68,38 @@ class SchulmanagerClient:
             pass
         return self.bundle_version  # fallback
 
-    async def _get_salt(self) -> str:
-        """Retrieve the password salt from the API.
-
-        The API returns the salt as a plain JSON string (not an object).
-        """
-        client = await self._client()
-        resp = await client.post(
-            SALT_URL,
-            json={"emailOrUsername": self.email, "mobileApp": False},
-        )
-        resp.raise_for_status()
-        data = resp.json()
-        # API returns the salt directly as a string
-        if isinstance(data, str):
-            return data
-        # Fallback if the format changed to an object
-        return data.get("salt", data)
-
-    @staticmethod
-    def _generate_salted_hash(password: str, salt: str) -> str:
-        """Generate PBKDF2-SHA512 hash matching Schulmanager's auth scheme."""
-        dk = hashlib.pbkdf2_hmac(
-            "sha512",
-            password.encode("utf-8"),
-            salt.encode("utf-8"),
-            PBKDF2_ITERATIONS,
-            dklen=PBKDF2_DK_LEN,
-        )
-        return dk.hex()
-
     async def login(self) -> None:
-        """Authenticate and obtain a JWT token."""
-        salt = await self._get_salt()
-        salted_hash = self._generate_salted_hash(self.password, salt)
+        """Authenticate and obtain a JWT token.
 
+        Schulmanager dropped the /api/get-salt + PBKDF2 hash step; the web
+        app now posts email and password directly to /api/login.
+        """
         client = await self._client()
         resp = await client.post(
             LOGIN_URL,
             json={
                 "emailOrUsername": self.email,
                 "password": self.password,
-                "hash": salted_hash,
                 "mobileApp": False,
             },
         )
+        if resp.status_code == 401:
+            raise SchulmanagerAPIError(
+                "Login failed: Schulmanager rejected the email or password."
+            )
         resp.raise_for_status()
         data = resp.json()
+
+        if data.get("multipleAccounts"):
+            raise SchulmanagerAPIError(
+                "Login failed: this email belongs to several accounts, "
+                "which this client does not support yet."
+            )
+        if data.get("requireTwoFactorEmailCode") or data.get("requireTOTP"):
+            raise SchulmanagerAPIError(
+                "Login failed: the account requires two-factor authentication, "
+                "which this client does not support yet."
+            )
 
         # Token may come as "jwt" or "token" depending on API version
         self.token = data.get("jwt") or data.get("token")
